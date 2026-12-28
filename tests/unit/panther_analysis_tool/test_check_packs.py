@@ -173,3 +173,45 @@ class TestCheckPacks(unittest.TestCase):
             assert "excluded tags are not allowed in packs" in res
             assert "Test.ExcludedTag.Rule" in res
             assert "no pack" in res
+
+    def test_missing_global_imported_with_parentheses(self) -> None:
+        # A helper imported in black's multi-line parenthesized form must still be detected
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for subdir in ("rules", "global_helpers", "packs"):
+                (root / subdir).mkdir()
+            (root / "global_helpers/okta_helpers.yml").write_text(
+                "AnalysisType: global\nGlobalID: panther_okta_helpers\nFilename: okta_helpers.py\n"
+            )
+            (root / "global_helpers/okta_helpers.py").write_text(
+                "def okta_alert_context(event):\n    return {}\n"
+            )
+            (root / "rules/okta_rule.yml").write_text(
+                "AnalysisType: rule\n"
+                "Filename: okta_rule.py\n"
+                "RuleID: Test.Okta.Parens\n"
+                "Enabled: true\n"
+                "Severity: Low\n"
+                "LogTypes:\n  - Okta.SystemLog\n"
+            )
+            (root / "rules/okta_rule.py").write_text(
+                "from panther_okta_helpers import (\n"
+                "    okta_alert_context,\n"
+                ")\n\n\n"
+                "def rule(event):\n"
+                "    return True\n"
+            )
+            (root / "packs/okta.yml").write_text(
+                "AnalysisType: pack\n"
+                "PackID: Test.Okta.Pack\n"
+                "DisplayName: Okta Pack\n"
+                "PackDefinition:\n  IDs:\n    - Test.Okta.Parens\n"
+            )
+
+            exit_code, res = check_packs(tmpdir)
+
+            assert exit_code == 1, res
+            assert "okta.yml" in res
+            assert "panther_okta_helpers" in res

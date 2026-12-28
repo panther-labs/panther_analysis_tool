@@ -1,3 +1,4 @@
+import ast
 import logging
 import os
 import re
@@ -189,27 +190,26 @@ def get_spec_id(spec: dict) -> str:
 
 def get_imports(spec: dict, path: Union[str, Path, os.PathLike]) -> set[str]:
     """Checks if an analysis item has a Python file, and if so, what Python imports are used.
-    'path' is the directory where this item resides."""
-    # Define some useful regex expressions
-    pattern_import = re.compile(r"(?:from (\w+) import \w+)|(?:import (\w+))")
-    pattern_block_comment = re.compile(r'"{3}.*?"{3}', flags=re.DOTALL)
-    pattern_line_comment = re.compile(r"#.*?\n")
+    'path' is the directory where this item resides.
 
-    imports = set()  # Holds the set of imports
+    Returns the top level module name of every absolute import anywhere in the file. Relative
+    imports are skipped, since they cannot name a global helper."""
+    imports: set[str] = set()  # Holds the set of imports
     if spec.get("Filename", "").endswith(".py"):
         pyfile = Path(path) / spec["Filename"]
-        with pyfile.open("r") as file_:
-            contents = file_.read()
-            contents = pattern_block_comment.sub("", contents)
-            contents = pattern_line_comment.sub("", contents)
-            matches = pattern_import.finditer(contents)
-            for match in matches:
-                # Extract module name
-                for module_name in match.groups():
-                    if module_name is not None:
-                        # Handle nested imports
-                        module_name = module_name.split(".")[0]
-                        imports.add(module_name)
+        try:
+            # Bytes, so that a byte order mark or an encoding declaration is honored
+            tree = ast.parse(pyfile.read_bytes(), filename=str(pyfile))
+        except (SyntaxError, ValueError) as err:
+            # A file that does not parse cannot run, so its imports are unknown. Warn and report
+            # no imports rather than abort the whole check; the file fails when it is tested.
+            logging.warning("Could not parse %s to find its imports: %s", pyfile, err)
+            return imports
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imports.add(node.module.split(".")[0])
 
     return imports
 

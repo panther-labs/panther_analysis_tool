@@ -1,4 +1,7 @@
+import tempfile
+import textwrap
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import responses
@@ -216,3 +219,87 @@ class TestBatched(unittest.TestCase):
             self.assertEqual(len(list(batch)), n)
         # Confirm the last batch has the expected number of entries
         self.assertEqual(len(list(batches[-1])), modulo)
+
+
+class TestGetImports(unittest.TestCase):
+    def get_imports_from_source(self, source: str) -> set:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "item.py").write_text(textwrap.dedent(source))
+            return pat_utils.get_imports({"Filename": "item.py"}, tmpdir)
+
+    def test_simple_imports(self):
+        source = """
+            import json
+            from panther_base_helpers import deep_get
+        """
+        self.assertEqual(self.get_imports_from_source(source), {"json", "panther_base_helpers"})
+
+    def test_parenthesized_from_import(self):
+        source = """
+            from panther_okta_helpers import (
+                okta_alert_context,
+                okta_other_helper,
+            )
+        """
+        self.assertEqual(self.get_imports_from_source(source), {"panther_okta_helpers"})
+
+    def test_star_import(self):
+        self.assertEqual(
+            self.get_imports_from_source("from panther_okta_helpers import *\n"),
+            {"panther_okta_helpers"},
+        )
+
+    def test_comma_separated_imports(self):
+        self.assertEqual(
+            self.get_imports_from_source("import json, panther_okta_helpers\n"),
+            {"json", "panther_okta_helpers"},
+        )
+
+    def test_dotted_imports_return_top_level_module(self):
+        source = """
+            from pkg.mod import name
+            import other.sub.mod as alias
+        """
+        self.assertEqual(self.get_imports_from_source(source), {"pkg", "other"})
+
+    def test_import_inside_function(self):
+        source = """
+            def rule(event):
+                from panther_okta_helpers import okta_alert_context
+                import panther_base_helpers
+                return True
+        """
+        self.assertEqual(
+            self.get_imports_from_source(source), {"panther_okta_helpers", "panther_base_helpers"}
+        )
+
+    def test_strings_docstrings_and_comments_are_ignored(self):
+        source = """
+            '''Docstring: from docstring_mod import name'''
+            # from comment_mod import name
+            import json  # import trailing_comment_mod
+
+            def title(event):
+                return "please import string_mod"
+        """
+        self.assertEqual(self.get_imports_from_source(source), {"json"})
+
+    def test_relative_imports_are_ignored(self):
+        source = """
+            from . import sibling
+            from .helpers import name
+            from ..pkg import other
+        """
+        self.assertEqual(self.get_imports_from_source(source), set())
+
+    def test_unparseable_file_logs_and_returns_empty(self):
+        with self.assertLogs(level="WARNING") as logs:
+            result = self.get_imports_from_source("from panther_okta_helpers import (\n")
+        self.assertEqual(result, set())
+        self.assertIn("item.py", logs.output[0])
+
+    def test_file_with_byte_order_mark(self):
+        self.assertEqual(self.get_imports_from_source("\ufeffimport json\n"), {"json"})
+
+    def test_non_python_item(self):
+        self.assertEqual(pat_utils.get_imports({"Filename": "item.sql"}, "."), set())
